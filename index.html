@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dataset Monitoring Dashboard</title>
+    <!-- Tailwind CSS for rapid, responsive, and modern UI styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- D3.js for robust CSV parsing and data-driven DOM manipulation -->
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <style>
+        /* Custom styles for sort icons and smooth transitions */
+        th {
+            cursor: pointer;
+            user-select: none;
+        }
+
+        th:hover {
+            background-color: #f3f4f6;
+        }
+
+        .sort-icon::after {
+            content: '\21D5';
+            margin-left: 0.5rem;
+            opacity: 0.3;
+        }
+
+        .sort-asc::after {
+            content: '\2191';
+            opacity: 1;
+            color: #2563eb;
+        }
+
+        .sort-desc::after {
+            content: '\2193';
+            opacity: 1;
+            color: #2563eb;
+        }
+
+        .tab-active {
+            border-bottom: 2px solid #2563eb;
+            color: #2563eb;
+            font-weight: 600;
+        }
+
+        .tab-inactive {
+            color: #6b7280;
+        }
+
+        .tab-inactive:hover {
+            color: #374151;
+            border-bottom: 2px solid #d1d5db;
+        }
+
+        /* Table transition effects */
+        tbody tr {
+            transition: background-color 0.2s ease;
+        }
+    </style>
+</head>
+
+<body class="bg-gray-50 text-gray-800 font-sans min-h-screen">
+
+    <div class="max-w-7xl mx-auto px-4 py-8">
+        <!-- Header -->
+        <header class="mb-8">
+            <h1 class="text-3xl font-bold text-gray-900">Data.gr.ch Monitoring Dashboard</h1>
+            <p class="text-gray-500 mt-2">Track dataset update latency and capacity limits automatically.</p>
+        </header>
+
+        <!-- Control Bar -->
+        <div class="flex flex-col md:flex-row justify-between items-end md:items-center mb-6 gap-4">
+            <!-- Tabs -->
+            <div class="flex space-x-6 border-b border-gray-200 w-full md:w-auto">
+                <button id="tab-late" class="tab-active pb-2 px-1 text-lg transition-colors focus:outline-none">Late
+                    Datasets</button>
+                <button id="tab-size"
+                    class="tab-inactive pb-2 px-1 text-lg transition-colors focus:outline-none">Dataset Size</button>
+            </div>
+
+            <!-- Global Search & Filter -->
+            <div class="flex items-center space-x-4 w-full md:w-auto">
+                <div id="late-filter-container" class="flex items-center">
+                    <input type="checkbox" id="filter-late"
+                        class="w-4 h-4 text-blue-600 rounded focus:ring-blue-500 cursor-pointer">
+                    <label for="filter-late" class="ml-2 text-sm text-gray-700 cursor-pointer">Show only late</label>
+                </div>
+                <div class="relative w-full md:w-64">
+                    <input type="text" id="search-input" placeholder="Search title or ID..."
+                        class="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-shadow">
+                    <svg class="w-5 h-5 text-gray-400 absolute left-3 top-2.5" fill="none" stroke="currentColor"
+                        viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                            d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                    </svg>
+                </div>
+            </div>
+        </div>
+
+        <!-- Summary Widgets (Only visible on Late Datasets Tab) -->
+        <div id="summary-cards" class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6">
+            <div class="bg-white rounded-xl shadow-sm p-6 border border-gray-100">
+                <h3 class="text-sm font-medium text-gray-500">Total Datasets</h3>
+                <p id="sum-total" class="text-3xl font-bold text-gray-900 mt-2">0</p>
+            </div>
+            <div class="bg-white rounded-xl shadow-sm p-6 border border-red-100">
+                <h3 class="text-sm font-medium text-red-500">Late Datasets</h3>
+                <p id="sum-late" class="text-3xl font-bold text-red-600 mt-2">0</p>
+            </div>
+            <div class="bg-white rounded-xl shadow-sm p-6 border border-gray-100">
+                <h3 class="text-sm font-medium text-gray-500">Unknown Periodicity</h3>
+                <p id="sum-unknown" class="text-3xl font-bold text-gray-900 mt-2">0</p>
+            </div>
+        </div>
+
+        <!-- Loading Indicator -->
+        <div id="loading" class="text-center py-12">
+            <div class="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 mb-4"></div>
+            <p class="text-gray-500">Fetching live catalog data...</p>
+        </div>
+
+        <!-- Table Container -->
+        <div id="table-container" class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden hidden">
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-sm text-gray-600">
+                    <thead class="bg-gray-50 text-gray-700 text-xs uppercase border-b border-gray-200" id="table-head">
+                        <!-- Headers dynamically injected via JS -->
+                    </thead>
+                    <tbody id="table-body" class="divide-y divide-gray-100">
+                        <!-- Rows dynamically injected via JS -->
+                    </tbody>
+                </table>
+            </div>
+            <div id="empty-state" class="hidden text-center py-12 text-gray-500">
+                No datasets match your current filters.
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /**
+         * APPLICATION STATE & CONSTANTS
+         */
+        const DATA_URL = 'https://data.gr.ch/api/explore/v2.1/catalog/exports/csv?select=dataset_id%2c%20include%28dcat%2a%29%2c%20include%28default%2a%29%2c%20include%28custom%2a%29%2c%20fields&limit=-1&offset=0&lang=de&timezone=UTC';
+        const MAX_RECORDS = 500000;
+
+        let rawData = [];
+        let activeTab = 'late'; // 'late' | 'size'
+        let searchQuery = '';
+        let showLateOnly = false;
+
+        // Sorting state
+        let sortColLate = 'lateness'; // Default for late tab
+        let sortDescLate = false;
+        let sortColSize = 'records'; // Default for size tab
+        let sortDescSize = true;
+
+        /**
+         * 1. CSV PARSING & DATA TRANSFORMATION
+         */
+
+        // Maps a periodicity string to an expected interval in days
+        function parsePeriodicity(val) {
+            if (!val) return null;
+            const str = val.toLowerCase();
+            if (str.includes('daily') || str.includes('täg')) return 1;
+            if (str.includes('weekly') || str.includes('wöch')) return 7;
+            if (str.includes('monthly') || str.includes('monat')) return 31;
+            if (str.includes('quarterly') || str.includes('quartal')) return 92;
+            if (str.includes('semi') || str.includes('bi') || str.includes('halb')) return 184;
+            if (str.includes('annual') || str.includes('yearly') || str.includes('jähr')) return 366;
+            return null; // Unknown
+        }
+
+        async function init() {
+            try {
+                const response = await fetch(DATA_URL);
+                const text = await response.text();
+
+                // Robust delimiter detection (often APIs in EU use ; for CSV, standard is ,)
+                const delimiter = text.indexOf(';') > -1 && text.indexOf(';') < text.indexOf('\n') ? ';' : ',';
+
+                // Use D3 to parse CSV robustly (handles quotes, inner commas natively)
+                const parsed = d3.dsvFormat(delimiter).parse(text);
+
+                const nowUTC = new Date(); // Current time
+
+                rawData = parsed.map((d, index) => {
+                    // Extract fields safely
+                    const datasetId = d.dataset_id || `fallback-id-${index}`;
+                    const title = d['default.title'] || d['title'] || datasetId;
+                    const rawPeriodicity = d['dcat.accrualperiodicity'] || '';
+                    const rawDataProcessed = d['default.data_processed'] || '';
+                    const rawRecords = d['default.records_count'] || '';
+                    const references = d['default.references'] || '';
+
+                    // --- Computations for Tab 1 (Lateness) ---
+                    const expectedIntervalDays = parsePeriodicity(rawPeriodicity);
+                    let lastUpdate = null;
+                    let elapsedDays = null;
+                    let daysUntilDue = null;
+                    let isLate = false;
+                    let lastUpdateStr = '—';
+
+                    if (rawDataProcessed) {
+                        // Ensure we treat the parsed date as UTC
+                        lastUpdate = new Date(rawDataProcessed);
+                        if (!isNaN(lastUpdate)) {
+                            lastUpdateStr = lastUpdate.toISOString().replace('T', ' ').substring(0, 16) + ' UTC';
+                            // Milliseconds to days
+                            elapsedDays = (nowUTC - lastUpdate) / (1000 * 60 * 60 * 24);
+
+                            if (expectedIntervalDays !== null) {
+                                isLate = elapsedDays > expectedIntervalDays;
+                                daysUntilDue = expectedIntervalDays - elapsedDays;
+                            }
+                        }
+                    }
+
+                    // --- Computations for Tab 2 (Size) ---
+                    const records = rawRecords ? parseInt(rawRecords, 10) : null;
+                    const remaining = records !== null ? MAX_RECORDS - records : null;
+                    const percentUsed = records !== null ? (records / MAX_RECORDS) * 100 : null;
+
+                    return {
+                        id: datasetId,
+                        title: title,
+                        datasetUrl: `https://data.gr.ch/explore/dataset/${datasetId}/`,
+                        periodicity: rawPeriodicity || '—',
+                        expectedIntervalDays,
+                        lastUpdate,
+                        lastUpdateStr,
+                        elapsedDays,
+                        daysUntilDue,
+                        isLate,
+                        references,
+                        records,
+                        remaining,
+                        percentUsed
+                    };
+                });
+
+                document.getElementById('loading').style.display = 'none';
+                document.getElementById('table-container').classList.remove('hidden');
+
+                setupEventListeners();
+                render();
+
+            } catch (error) {
+                console.error("Error fetching or parsing data:", error);
+                document.getElementById('loading').innerHTML = `<p class="text-red-500">Failed to load data. Please check console.</p>`;
+            }
+        }
+
+        /**
+         * 2. RENDERING LOGIC (D3 & Vanilla JS)
+         */
+
+        function render() {
+            updateTabStyles();
+            renderSummary();
+            renderTable();
+        }
+
+        function updateTabStyles() {
+            const tabLate = document.getElementById('tab-late');
+            const tabSize = document.getElementById('tab-size');
+            const filterContainer = document.getElementById('late-filter-container');
+            const summaryCards = document.getElementById('summary-cards');
+
+            if (activeTab === 'late') {
+                tabLate.className = 'tab-active pb-2 px-1 text-lg transition-colors focus:outline-none';
+                tabSize.className = 'tab-inactive pb-2 px-1 text-lg transition-colors focus:outline-none';
+                filterContainer.style.display = 'flex';
+                summaryCards.style.display = 'grid';
+            } else {
+                tabSize.className = 'tab-active pb-2 px-1 text-lg transition-colors focus:outline-none';
+                tabLate.className = 'tab-inactive pb-2 px-1 text-lg transition-colors focus:outline-none';
+                filterContainer.style.display = 'none';
+                summaryCards.style.display = 'none';
+            }
+        }
+
+        function renderSummary() {
+            if (activeTab !== 'late') return;
+
+            const total = rawData.length;
+            const lateCount = rawData.filter(d => d.isLate).length;
+            const unknownCount = rawData.filter(d => d.expectedIntervalDays === null).length;
+
+            // Animate counters with D3
+            d3.select('#sum-total').text(total);
+            d3.select('#sum-late').text(lateCount);
+            d3.select('#sum-unknown').text(unknownCount);
+        }
+
+        function renderTable() {
+            let processedData = [...rawData];
+
+            // 1. Filter
+            const q = searchQuery.toLowerCase();
+            if (q) {
+                processedData = processedData.filter(d =>
+                    d.title.toLowerCase().includes(q) || d.id.toLowerCase().includes(q)
+                );
+            }
+            if (activeTab === 'late' && showLateOnly) {
+                processedData = processedData.filter(d => d.isLate);
+            }
+
+            // 2. Sort
+            const sortCol = activeTab === 'late' ? sortColLate : sortColSize;
+            const sortDesc = activeTab === 'late' ? sortDescLate : sortDescSize;
+
+            processedData.sort((a, b) => {
+                let valA, valB;
+
+                if (sortCol === 'title') { valA = (a.title || '').toLowerCase(); valB = (b.title || '').toLowerCase(); }
+                else if (sortCol === 'periodicity') { valA = a.expectedIntervalDays || 9999; valB = b.expectedIntervalDays || 9999; }
+                else if (sortCol === 'lastUpdate') { valA = a.lastUpdate ? a.lastUpdate.getTime() : 0; valB = b.lastUpdate ? b.lastUpdate.getTime() : 0; }
+                else if (sortCol === 'lateness') {
+                    // Standard numeric sort for lateness (late items get massive negative penalty so they appear first)
+                    valA = a.isLate ? (a.daysUntilDue !== null ? a.daysUntilDue - 10000 : -10000) : (a.daysUntilDue === null ? 99999 : a.daysUntilDue);
+                    valB = b.isLate ? (b.daysUntilDue !== null ? b.daysUntilDue - 10000 : -10000) : (b.daysUntilDue === null ? 99999 : b.daysUntilDue);
+                }
+                else if (sortCol === 'records') { valA = a.records !== null ? a.records : -1; valB = b.records !== null ? b.records : -1; }
+                else if (sortCol === 'remaining') { valA = a.remaining !== null ? a.remaining : 9999999; valB = b.remaining !== null ? b.remaining : 9999999; }
+
+                if (valA < valB) return sortDesc ? 1 : -1;
+                if (valA > valB) return sortDesc ? -1 : 1;
+                return 0;
+            });
+
+            // 3. Render Headers (Vanilla JS setup, easier to manage classes)
+            const thead = document.getElementById('table-head');
+            thead.innerHTML = '<tr></tr>';
+            const trHead = thead.querySelector('tr');
+
+            const columns = activeTab === 'late'
+                ? [
+                    { id: 'title', label: 'Dataset Title', width: '30%' },
+                    { id: 'periodicity', label: 'Periodicity', width: '15%' },
+                    { id: 'lastUpdate', label: 'Last Update (UTC)', width: '20%' },
+                    { id: 'lateness', label: 'Time to next update', width: '20%' },
+                    { id: 'references', label: 'Data Source', width: '15%' }
+                ]
+                : [
+                    { id: 'title', label: 'Dataset Title', width: '40%' },
+                    { id: 'records', label: 'Number of Records', width: '20%' },
+                    { id: 'remaining', label: 'Remaining Records', width: '40%' }
+                ];
+
+            columns.forEach(col => {
+                const th = document.createElement('th');
+                th.className = `px-6 py-3 tracking-wider sort-icon ${col.id === sortCol ? (sortDesc ? 'sort-desc' : 'sort-asc') : ''}`;
+                th.style.width = col.width;
+                th.textContent = col.label;
+                if (col.id !== 'references') {
+                    th.onclick = () => handleSort(col.id);
+                } else {
+                    th.classList.remove('sort-icon'); // disable sort indicator for references
+                    th.style.cursor = 'default';
+                }
+                trHead.appendChild(th);
+            });
+
+            // Handle Empty State
+            const tbody = d3.select('#table-body');
+            const emptyState = document.getElementById('empty-state');
+
+            if (processedData.length === 0) {
+                tbody.html('');
+                emptyState.classList.remove('hidden');
+                return;
+            } else {
+                emptyState.classList.add('hidden');
+            }
+
+            // 4. Render Body using D3 Data Join
+            const rows = tbody.selectAll('tr')
+                .data(processedData, d => d.id); // Bind by dataset ID
+
+            // EXIT old elements
+            rows.exit().remove();
+
+            // ENTER new elements
+            const rowsEnter = rows.enter().append('tr')
+                .attr('class', 'hover:bg-gray-50');
+
+            // UPDATE + ENTER elements
+            const allRows = rowsEnter.merge(rows);
+
+            // CRITICAL FIX: Reorder DOM elements to match the newly sorted data array
+            allRows.order();
+
+            // Dynamic styling for late rows
+            allRows.attr('class', d => {
+                let classes = 'hover:bg-gray-50 border-b border-gray-100 last:border-0 ';
+                if (activeTab === 'late' && d.isLate) classes += 'bg-red-50 hover:bg-red-100';
+                return classes;
+            });
+
+            // Clear existing cells before regenerating
+            allRows.html('');
+
+            if (activeTab === 'late') {
+                allRows.each(function (d) {
+                    const row = d3.select(this);
+
+                    // Col 1: Title
+                    row.append('td').attr('class', 'px-6 py-4 font-medium')
+                        .html(`<a href="${d.datasetUrl}" target="_blank" class="text-blue-600 hover:text-blue-800 hover:underline">${d.title}</a>`);
+
+                    // Col 2: Periodicity
+                    row.append('td').attr('class', 'px-6 py-4 whitespace-nowrap').text(d.periodicity);
+
+                    // Col 3: Last Update
+                    row.append('td').attr('class', 'px-6 py-4 whitespace-nowrap').text(d.lastUpdateStr);
+
+                    // Col 4: Lateness
+                    let lateHtml = '—';
+                    if (d.daysUntilDue !== null) {
+                        const val = Math.round(d.daysUntilDue);
+                        if (d.isLate) {
+                            lateHtml = `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800">LATE</span>
+                                        <span class="ml-2 font-semibold text-red-600">Overdue by ${Math.abs(val)} days</span>`;
+                        } else {
+                            lateHtml = `<span class="text-green-600">${val} days remaining</span>`;
+                        }
+                    }
+                    row.append('td').attr('class', 'px-6 py-4 whitespace-nowrap').html(lateHtml);
+
+                    // Col 5: Data Source
+                    let refHtml = '—';
+                    if (d.references) {
+                        if (d.references.startsWith('http')) {
+                            refHtml = `<a href="${d.references}" target="_blank" class="text-blue-500 hover:underline truncate inline-block max-w-xs" title="${d.references}">Link</a>`;
+                        } else {
+                            refHtml = `<span class="truncate inline-block max-w-xs" title="${d.references}">${d.references}</span>`;
+                        }
+                    }
+                    row.append('td').attr('class', 'px-6 py-4 text-sm').html(refHtml);
+                });
+            } else {
+                allRows.each(function (d) {
+                    const row = d3.select(this);
+
+                    // Col 1: Title
+                    row.append('td').attr('class', 'px-6 py-4 font-medium')
+                        .html(`<a href="${d.datasetUrl}" target="_blank" class="text-blue-600 hover:text-blue-800 hover:underline">${d.title}</a>`);
+
+                    // Col 2: Records Count
+                    const recordsStr = d.records !== null ? d.records.toLocaleString() : '—';
+                    row.append('td').attr('class', 'px-6 py-4 whitespace-nowrap font-mono').text(recordsStr);
+
+                    // Col 3: Remaining & Progress Bar
+                    const tdRem = row.append('td').attr('class', 'px-6 py-4');
+
+                    if (d.records === null) {
+                        tdRem.text('—');
+                    } else {
+                        const pct = Math.min(Math.max(d.percentUsed, 0), 100);
+                        let barColor = 'bg-blue-500';
+                        let textColor = 'text-gray-700';
+                        let remainingText = d.remaining.toLocaleString() + ' remaining';
+
+                        if (d.percentUsed >= 95) { barColor = 'bg-red-500'; textColor = 'text-red-600 font-bold'; }
+                        else if (d.percentUsed >= 80) { barColor = 'bg-yellow-400'; }
+
+                        if (d.remaining < 0) {
+                            textColor = 'text-red-600 font-bold';
+                            remainingText = `Exceeded by ${Math.abs(d.remaining).toLocaleString()}`;
+                        }
+
+                        tdRem.html(`
+                            <div class="flex items-center space-x-3 w-full max-w-sm">
+                                <div class="w-full bg-gray-200 rounded-full h-2.5">
+                                    <div class="${barColor} h-2.5 rounded-full" style="width: ${pct}%"></div>
+                                </div>
+                                <span class="text-sm ${textColor} whitespace-nowrap w-32 text-right">${remainingText}</span>
+                            </div>
+                        `);
+                    }
+                });
+            }
+        }
+
+        /**
+         * 3. EVENT LISTENERS
+         */
+        function setupEventListeners() {
+            // Tab switchers
+            document.getElementById('tab-late').addEventListener('click', () => {
+                if (activeTab === 'late') return;
+                activeTab = 'late';
+                render();
+            });
+            document.getElementById('tab-size').addEventListener('click', () => {
+                if (activeTab === 'size') return;
+                activeTab = 'size';
+                render();
+            });
+
+            // Search input
+            document.getElementById('search-input').addEventListener('input', (e) => {
+                searchQuery = e.target.value;
+                renderTable(); // Update just table for performance
+            });
+
+            // Checkbox
+            document.getElementById('filter-late').addEventListener('change', (e) => {
+                showLateOnly = e.target.checked;
+                renderTable();
+            });
+        }
+
+        function handleSort(columnId) {
+            if (activeTab === 'late') {
+                if (sortColLate === columnId) {
+                    sortDescLate = !sortDescLate; // toggle
+                } else {
+                    sortColLate = columnId;
+                    // Default to descending for dates/lateness, ascending for text
+                    sortDescLate = ['lastUpdate'].includes(columnId);
+                }
+            } else {
+                if (sortColSize === columnId) {
+                    sortDescSize = !sortDescSize;
+                } else {
+                    sortColSize = columnId;
+                    sortDescSize = ['records', 'remaining'].includes(columnId);
+                }
+            }
+            renderTable();
+        }
+
+        // Bootstrap application
+        document.addEventListener('DOMContentLoaded', init);
+
+    </script>
+</body>
+
+</html>
